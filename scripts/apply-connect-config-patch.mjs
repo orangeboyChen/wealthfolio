@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const rootDir = process.cwd();
@@ -145,15 +145,26 @@ function updateConnectionStatus() {
   const selfHostedConnectedCheck =
     '(connection.status === "connected" || connection.status === "active") && !connection.disabled';
 
-  for (const relativePath of [
-    "apps/frontend/src/features/wealthfolio-connect/pages/connect-page.tsx",
-    "apps/frontend/src/features/wealthfolio-connect/components/connected-view.tsx",
-  ]) {
+  const connectDir = "apps/frontend/src/features/wealthfolio-connect";
+  const overview = `${connectDir}/lib/connect-overview.ts`;
+  const statusChecks = [
+    [`${connectDir}/components/connected-view.tsx`, connectedCheck, selfHostedConnectedCheck],
+    // Newer Connect pages delegate the status check to the overview helper.
+    existsSync(filePath(overview))
+      ? [
+          overview,
+          'connection.status !== "connected" || !!connection.disabled',
+          '(connection.status !== "connected" && connection.status !== "active") || !!connection.disabled',
+        ]
+      : [`${connectDir}/pages/connect-page.tsx`, connectedCheck, selfHostedConnectedCheck],
+  ];
+
+  for (const [relativePath, originalCheck, patchedCheck] of statusChecks) {
     let content = readText(relativePath);
     content = replaceOnce(
       content,
-      connectedCheck,
-      selfHostedConnectedCheck,
+      originalCheck,
+      patchedCheck,
       `self-hosted connection status in ${relativePath}`,
     );
     writeText(relativePath, content);
@@ -181,7 +192,9 @@ function updateServerCsp() {
 }
 
 function updateFrontendConnectConfig() {
-  const content = `/**
+  const relativePath = "apps/frontend/src/lib/connect-config.ts";
+  let content = readText(relativePath);
+  const runtimeConfig = `/**
  * Wealthfolio Connect runtime configuration.
  *
  * Instead of relying on compile-time environment variables (import.meta.env),
@@ -189,9 +202,6 @@ function updateFrontendConnectConfig() {
  * This allows changing CONNECT_AUTH_URL, CONNECT_AUTH_PUBLISHABLE_KEY, etc.
  * via Docker environment variables without rebuilding the frontend.
  */
-
-import { useQuery } from "@tanstack/react-query";
-import { invoke } from "#platform";
 
 export interface ConnectConfig {
   enabled: boolean;
@@ -216,18 +226,17 @@ export function useConnectConfig() {
     retry: 2,
   });
 }
-
-/**
- * Legacy static check — kept as a fast synchronous fallback for contexts
- * that cannot use hooks (e.g. top-level route guards).
- * Prefer useConnectConfig() wherever possible.
- */
-export const CONNECT_ENABLED = Boolean(
-  import.meta.env.CONNECT_AUTH_URL && import.meta.env.CONNECT_AUTH_PUBLISHABLE_KEY,
-);
 `;
 
-  writeText("apps/frontend/src/lib/connect-config.ts", content);
+  if (!content.includes(runtimeConfig)) {
+    content = `import { useQuery } from "@tanstack/react-query";
+import { invoke } from "#platform";
+${content.trimEnd()}
+
+${runtimeConfig}`;
+  }
+
+  writeText(relativePath, content);
 }
 
 function updateFrontendProvider() {
@@ -237,8 +246,10 @@ function updateFrontendProvider() {
 
   content = replaceOnce(
     content,
-    'import { CONNECT_ENABLED } from "@/lib/connect-config";',
-    'import { useConnectConfig, type ConnectConfig } from "@/lib/connect-config";',
+    /import \{ CONNECT_ENABLED(?:, CONNECT_OAUTH_CALLBACK_URL)? \} from "@\/lib\/connect-config";/,
+    content.includes("const HOSTED_OAUTH_CALLBACK_URL = CONNECT_OAUTH_CALLBACK_URL;")
+      ? 'import { CONNECT_OAUTH_CALLBACK_URL, useConnectConfig, type ConnectConfig } from "@/lib/connect-config";'
+      : 'import { useConnectConfig, type ConnectConfig } from "@/lib/connect-config";',
     "connect config import",
   );
 
@@ -257,69 +268,6 @@ const DEFAULT_AUTH_PUBLISHABLE_KEY = "sb_publishable_ZSZbXNtWtnh9i2nqJ2UL4A_NV8Z
 `,
     "auth defaults",
   );
-
-  content = replaceOnce(
-    content,
-    `// For OAuth on desktop, we use a hosted callback page that redirects to the deep link
-// This is necessary because browsers block direct navigation to custom URL schemes
-// Uses env variable in dev, falls back to production URL for bundled builds
-const HOSTED_OAUTH_CALLBACK_URL =
-  (import.meta.env.CONNECT_OAUTH_CALLBACK_URL as string) ||
-  "https://connect.wealthfolio.app/deeplink";
-`,
-    `// Default OAuth callback URL - can be overridden via backend config
-const DEFAULT_OAUTH_CALLBACK_URL = "https://connect.wealthfolio.app/deeplink";
-`,
-    "oauth callback default",
-  );
-
-  const legacyAuthCallbackParser = `const parseConfiguredAuthCallbackUrl = (url: string) =>
-  parseAuthCallbackUrl(url, { hostedCallbackUrl: HOSTED_OAUTH_CALLBACK_URL });
-`;
-  const updatedAuthCallbackParser = `const parseConfiguredAuthCallbackUrl = (url: string) =>
-  parseAuthCallbackUrl(url, { hostedCallbackUrl: DEFAULT_OAUTH_CALLBACK_URL });
-`;
-
-  if (content.includes(legacyAuthCallbackParser)) {
-    content = replaceOnce(
-      content,
-      legacyAuthCallbackParser,
-      updatedAuthCallbackParser,
-      "auth callback parser",
-    );
-  } else if (!content.includes(updatedAuthCallbackParser)) {
-    content = insertAfter(
-      content,
-      `const DEFAULT_OAUTH_CALLBACK_URL = "https://connect.wealthfolio.app/deeplink";
-`,
-      `
-const parseConfiguredAuthCallbackUrl = (url: string) =>
-  parseAuthCallbackUrl(url, { hostedCallbackUrl: DEFAULT_OAUTH_CALLBACK_URL });
-`,
-      "auth callback parser",
-    );
-
-    content = replaceOnce(
-      content,
-      `const payload = parseAuthCallbackUrl(url);`,
-      `const payload = parseConfiguredAuthCallbackUrl(url);`,
-      "auth callback payload",
-    );
-
-    content = replaceOnce(
-      content,
-      `const authPayload = parseAuthCallbackUrl(url);`,
-      `const authPayload = parseConfiguredAuthCallbackUrl(url);`,
-      "auth callback deep link",
-    );
-
-    content = replaceOnce(
-      content,
-      `if (parseAuthCallbackUrl(currentUrl)) {`,
-      `if (parseConfiguredAuthCallbackUrl(currentUrl)) {`,
-      "auth callback url check",
-    );
-  }
 
   content = replaceOnce(
     content,
@@ -347,7 +295,7 @@ const parseConfiguredAuthCallbackUrl = (url: string) =>
 }) {
   const authUrl = config.authUrl || DEFAULT_AUTH_URL;
   const publishableKey = config.authPublishableKey || DEFAULT_AUTH_PUBLISHABLE_KEY;
-  const oauthCallbackUrl = config.oauthCallbackUrl || DEFAULT_OAUTH_CALLBACK_URL;
+  const oauthCallbackUrl = config.oauthCallbackUrl || HOSTED_OAUTH_CALLBACK_URL;
 `,
     "enabled provider signature",
   );
@@ -363,38 +311,10 @@ const parseConfiguredAuthCallbackUrl = (url: string) =>
     "enabled provider client init",
   );
 
-  const desktopHostedRedirect = `            ? HOSTED_OAUTH_CALLBACK_URL // Hosted bounce preserves the profile flow fragment\n`;
-  if (content.includes(desktopHostedRedirect)) {
-    content = replaceOnce(
-      content,
-      desktopHostedRedirect,
-      `            ? oauthCallbackUrl // Desktop & Android: bounce page → wealthfolio://\n`,
-      "oauth redirect desktop",
-    );
-  } else {
-    content = replaceOnce(
-      content,
-      `            ? HOSTED_OAUTH_CALLBACK_URL`,
-      `            ? oauthCallbackUrl // Desktop & Android: bounce page → wealthfolio://\n`,
-      "oauth redirect desktop",
-    );
-  }
-
-  const mobileHostedRedirect = `              ? HOSTED_OAUTH_CALLBACK_URL // Hosted bounce preserves the profile flow fragment\n`;
-  if (content.includes(mobileHostedRedirect)) {
-    content = replaceOnce(
-      content,
-      mobileHostedRedirect,
-      `              ? oauthCallbackUrl // Mobile: bounce page → wealthfolio://\n`,
-      "oauth redirect mobile",
-    );
-  } else if (content.includes("              ? HOSTED_OAUTH_CALLBACK_URL")) {
-    content = replaceOnce(
-      content,
-      `              ? HOSTED_OAUTH_CALLBACK_URL`,
-      `              ? oauthCallbackUrl // Mobile: bounce page → wealthfolio://\n`,
-      "oauth redirect mobile",
-    );
+  if (content.includes("? HOSTED_OAUTH_CALLBACK_URL")) {
+    content = content.replaceAll("? HOSTED_OAUTH_CALLBACK_URL", "? oauthCallbackUrl");
+  } else if (!content.includes("? oauthCallbackUrl")) {
+    throw new Error("Unable to update hosted OAuth redirects");
   }
 
   const providerStart = content.indexOf(
