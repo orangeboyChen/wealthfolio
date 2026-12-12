@@ -1,6 +1,10 @@
 name: Build Patched Docker Image
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/build-patched-docker.yml'
+      - 'scripts/**'
   schedule:
     # 02:40 Asia/Shanghai every day.
     - cron: '40 18 * * *'
@@ -26,7 +30,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.inputs.version || 'latest-stable' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.inputs.version || 'latest-stable' }}
   cancel-in-progress: false
 
 env:
@@ -108,6 +112,7 @@ jobs:
           echo "Resolved ${tag} to ${commit}"
 
       - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -115,10 +120,12 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
+        if: github.event_name != 'pull_request'
         uses: docker/setup-buildx-action@v3
 
       - name: Check target image tag
         id: check
+        if: github.event_name != 'pull_request'
         env:
           FORCE: ${{ github.event.inputs.force }}
           VERSION: ${{ steps.resolve.outputs.version }}
@@ -140,9 +147,9 @@ jobs:
           fi
 
   build:
-    name: Build and Push
+    name: Build Docker image
     needs: prepare
-    if: needs.prepare.outputs.should_build == 'true'
+    if: github.event_name == 'pull_request' || needs.prepare.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout automation repository
@@ -181,6 +188,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -201,13 +209,13 @@ jobs:
             org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
 
-      - name: Build and push Docker image
+      - name: Build Docker image
         uses: docker/build-push-action@v5
         with:
           context: source
           file: source/Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
+          push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
