@@ -63,7 +63,7 @@ function insertBefore(content, anchor, insert, label) {
     return content;
   }
 
-  const index = content.indexOf(anchor);
+  const index = typeof anchor === "string" ? content.indexOf(anchor) : content.search(anchor);
   if (index === -1) {
     throw new Error(`Unable to find anchor for ${label}`);
   }
@@ -76,7 +76,7 @@ function updateBackend() {
 
   content = insertBefore(
     content,
-    "/// Create a ConnectApiClient with a fresh access token\n",
+    /^(?:\/\/\/[^\n]*\n)*async fn create_connect_client\(/m,
     `// --- Connect Config endpoint (public, no auth required) ---
 
 #[derive(Debug, Serialize)]

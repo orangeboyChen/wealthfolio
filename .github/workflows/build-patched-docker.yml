@@ -6,8 +6,8 @@ on:
       - '.github/workflows/build-patched-docker.yml'
       - 'scripts/**'
   schedule:
-    # 02:40 Asia/Shanghai every day.
-    - cron: '40 18 * * *'
+    - cron: '40 2 * * *'
+      timezone: 'Asia/Shanghai'
   workflow_dispatch:
     inputs:
       version:
